@@ -1,0 +1,63 @@
+# Keeps this repo identical to website/ in ashritamahadevu/draw-bridge.
+#
+# The team repo is public, so reading it needs no token, and the built-in
+# GITHUB_TOKEN can push to this repo. It checks every 15 minutes; run it from
+# the Actions tab ("Run workflow") for an instant sync.
+#
+# Edit the website in the team repo. Changes made here are overwritten.
+
+name: Sync from team repo
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sync-from-team-repo
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@v4
+        with:
+          path: site
+
+      - name: Fetch website/ from the team repo
+        id: source
+        run: |
+          git clone --quiet --depth 1 --filter=blob:none --sparse \
+            https://github.com/ashritamahadevu/draw-bridge.git source
+          git -C source sparse-checkout set website
+          test -f source/website/index.html
+          echo "sha=$(git -C source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Copy website/ over
+        # --delete removes files that were deleted in the team repo. This
+        # repo's .git, .github and .gitignore are left alone.
+        run: |
+          rsync -a --delete \
+            --exclude "/.git/" --exclude "/.github/" --exclude "/.gitignore" \
+            source/website/ site/
+
+      - name: Commit and push if anything changed
+        working-directory: site
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Already matches the team repo."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Sync from draw-bridge@${SOURCE_SHA::7}" \
+            -m "Source: https://github.com/ashritamahadevu/draw-bridge/commit/${SOURCE_SHA}"
+          git push origin HEAD:main
