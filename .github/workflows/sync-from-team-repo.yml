@@ -4,7 +4,10 @@
 # GITHUB_TOKEN can push to this repo. It checks every 15 minutes; run it from
 # the Actions tab ("Run workflow") for an instant sync.
 #
-# Edit the website in the team repo. Changes made here are overwritten.
+# It only copies when website/ in the team repo has changed since the last
+# sync (recorded in .github/team-website-tree). That way an edit made here
+# isn't undone while its PR to the team repo ("Send edits to team repo") is
+# still open.
 
 name: Sync from team repo
 
@@ -37,20 +40,32 @@ jobs:
           git -C source sparse-checkout set website
           test -f source/website/index.html
           echo "sha=$(git -C source rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          tree=$(git -C source rev-parse HEAD:website)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          if [ "$tree" = "$(cat site/.github/team-website-tree 2>/dev/null)" ]; then
+            echo "website/ hasn't changed since the last sync."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Copy website/ over
+        if: steps.source.outputs.changed == 'true'
         # --delete removes files that were deleted in the team repo. This
-        # repo's .git, .github and .gitignore are left alone.
+        # repo's .git, .github, .gitignore and .vercel are left alone.
         run: |
           rsync -a --delete \
-            --exclude "/.git/" --exclude "/.github/" --exclude "/.gitignore" \
+            --exclude "/.git/" --exclude "/.github/" --exclude "/.gitignore" --exclude "/.vercel/" \
             source/website/ site/
 
       - name: Commit and push if anything changed
+        if: steps.source.outputs.changed == 'true'
         working-directory: site
         env:
           SOURCE_SHA: ${{ steps.source.outputs.sha }}
+          SOURCE_TREE: ${{ steps.source.outputs.tree }}
         run: |
+          echo "$SOURCE_TREE" > .github/team-website-tree
           git add -A
           if git diff --cached --quiet; then
             echo "Already matches the team repo."

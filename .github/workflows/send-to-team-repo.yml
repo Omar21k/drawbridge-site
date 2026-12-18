@@ -1,0 +1,90 @@
+# When you push an edit to this repo, opens a PR on ashritamahadevu/draw-bridge
+# that copies the site into its website/ folder. Once that PR is merged,
+# "Sync from team repo" brings the change back here, so both stay the same.
+#
+# Needs one repository secret here, TEAM_REPO_TOKEN: a classic GitHub token
+# with the "public_repo" scope, from an account that can write to the team
+# repo. Without it the job skips with a notice instead of failing.
+#
+# Pushes made by "Sync from team repo" use the built-in token, and GitHub does
+# not start workflows for those, so the two jobs never set each other off.
+
+name: Send edits to team repo
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - ".github/**"
+  workflow_dispatch:
+
+concurrency:
+  group: send-to-team-repo
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    env:
+      TEAM_REPO_TOKEN: ${{ secrets.TEAM_REPO_TOKEN }}
+    steps:
+      - name: Check for the token
+        id: token
+        run: |
+          if [ -z "$TEAM_REPO_TOKEN" ]; then
+            echo "::notice::TEAM_REPO_TOKEN is not set, so no PR was opened on the team repo."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check out this repo
+        if: steps.token.outputs.ok == 'true'
+        uses: actions/checkout@v4
+        with:
+          path: site
+
+      - name: Check out the team repo
+        if: steps.token.outputs.ok == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ashritamahadevu/draw-bridge
+          ref: main
+          token: ${{ secrets.TEAM_REPO_TOKEN }}
+          path: team
+
+      - name: Copy the site into website/
+        if: steps.token.outputs.ok == 'true'
+        run: |
+          rsync -a --delete \
+            --exclude "/.git/" --exclude "/.github/" --exclude "/.gitignore" --exclude "/.vercel/" \
+            site/ team/website/
+
+      - name: Open a PR if anything changed
+        if: steps.token.outputs.ok == 'true'
+        working-directory: team
+        env:
+          GH_TOKEN: ${{ secrets.TEAM_REPO_TOKEN }}
+        run: |
+          git add -A website
+          if git diff --cached --quiet; then
+            echo "The team repo already has these changes."
+            exit 0
+          fi
+          # Credit the person who made the edit here.
+          name=$(git -C ../site log -1 --format=%an)
+          email=$(git -C ../site log -1 --format=%ae)
+          subject=$(git -C ../site log -1 --format=%s)
+          branch="site-edit/${GITHUB_SHA::7}"
+          git config user.name "$name"
+          git config user.email "$email"
+          git switch -c "$branch"
+          git commit -m "$subject" \
+            -m "From https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "$subject" \
+            --body "Website edit made in [${GITHUB_REPOSITORY}](https://github.com/${GITHUB_REPOSITORY}/commit/${GITHUB_SHA}). Merging this keeps \`website/\` and the site repo the same."
